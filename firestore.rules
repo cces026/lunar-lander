@@ -1,0 +1,63 @@
+rules_version = '2';
+// 登月小艇排行榜的 Firestore 規則
+// - 排行榜所有人都能讀（只有代號和分數，沒有姓名、Email、大頭照）
+// - 每個人只能寫自己的資料，分數有上限、最佳分數只能變高、次數只能一次加一
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function validNick(n) { return n is string && n.size() >= 1 && n.size() <= 12; }
+    function optNum(v) { return v == null || v is number; }
+
+    // 個人代號：只有本人讀寫
+    match /users/{uid} {
+      allow read: if isMe(uid);
+      allow create, update: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['nick', 'updatedAt'])
+        && validNick(request.resource.data.nick)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 排行榜：boards/{easy|std|apollo}/scores/{uid}
+    match /boards/{mode}/scores/{uid} {
+      allow read: if true;
+
+      function shape(d) {
+        return d.keys().hasOnly(['nick', 'best', 'grade', 'vy', 'fuel', 't', 'attempts', 'landings', 'updatedAt'])
+          && validNick(d.nick)
+          && d.best is int && d.best >= 0 && d.best <= 1000
+          && d.grade is string && d.grade.size() <= 20
+          && optNum(d.vy) && optNum(d.fuel) && optNum(d.t)
+          && d.attempts is int && d.landings is int
+          && d.landings >= 0 && d.landings <= d.attempts
+          && d.updatedAt == request.time;
+      }
+
+      // 第一次飛這個難度
+      allow create: if isMe(uid)
+        && mode in ['easy', 'std', 'apollo']
+        && shape(request.resource.data)
+        && request.resource.data.attempts == 1
+        && request.resource.data.landings <= 1
+        && (request.resource.data.landings == 1 || request.resource.data.best == 0);
+
+      // 之後每飛一次：次數加一、成功次數最多加一、最佳分數不能變低
+      // 或者只改代號
+      allow update: if isMe(uid) && shape(request.resource.data) && (
+        (
+          request.resource.data.attempts == resource.data.attempts + 1
+          && request.resource.data.landings - resource.data.landings in [0, 1]
+          && request.resource.data.best >= resource.data.best
+          && (request.resource.data.best == resource.data.best
+              || request.resource.data.landings == resource.data.landings + 1)
+        ) || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nick', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+  }
+}
